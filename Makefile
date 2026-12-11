@@ -1,9 +1,12 @@
 PYTHON ?= python3
-.PHONY: check demo bench clean
+.PHONY: check demo bench accept clean
 
 check:
 	$(PYTHON) -m compileall -q dptrain tests
 	$(PYTHON) -m unittest discover -s tests -v
+
+accept:
+	$(PYTHON) benchmarks/accept_calibration.py
 
 demo:
 	$(PYTHON) -m dptrain train --steps 8 --batch 64 --workers 1 --chunks 0 \

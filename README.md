@@ -15,7 +15,38 @@ python3 -m dptrain train --steps 8 --batch 64 --workers 1 --chunks 0 \
     --sigma 0.1 --clip 1.0 --lr 0.5 --seed 7 --save /tmp/dp.npz
 python3 -m dptrain audit --checkpoint /tmp/dp.npz --delta 1e-5
 python3 -m dptrain epsilon --q 0.125 --sigma 0.1 --steps 8 --delta 1e-5
+python3 -m dptrain calibrate --epsilon 2.0 --delta 1e-5 \
+    --rates "0.1,0.2:1,0.15,0.3" --sigma-max 20
 ```
+
+## 噪声乘子校准（calibrate）
+
+`calibrate` 从目标 `(epsilon, delta)` 和**逐步包含率计划**反推满足目标的
+**最小**噪声乘子，而不是手工试填。每个计划项是 `q` 或 `(q, failed)`：
+失败步同样发生了发布，按引擎的 `charge` 语义与提交步等额入账，只在报告里
+单独计数；`q=0` 的步不发布任何信息。计划也可经 `--rates-file` 传 JSON
+（列表或 `{"rates": [...]}`）。
+
+校准在整数阶 RDP（默认阶 2–64）上对异质计划逐阶组合，再做标准
+RDP→(ε,δ) 转换；对 σ 单调二分求根，并在返回前对目标重新验证。不可达时
+**显式失败**（`CalibrationError`，CLI 退出码 2，stderr 输出 `{"ok": false,
+...}`，绝不返回截断到上限的近似值），包括：
+
+- 计划为空或全部 `q=0`（最小乘子无定义）；
+- 目标不超过无限噪声下的转换下限 `min_alpha log(1/δ)/(α-1)`；
+- 在业务上限（默认 `--sigma-max 20`）处的 ε 仍超过目标。
+
+成功时返回乘子、校准后实际 ε、与目标的差距、成功/失败步数等；实际 ε 保证
+不超过目标。库接口为 `dptrain.calibrate.calibrate_sigma`，反复校准时可用
+`build_plan_engine` 预构建计划相关的 RDP 表，只付一次建表成本。
+
+```sh
+python3 benchmarks/accept_calibration.py   # 5 组计划的完整验收探针
+```
+
+探针覆盖固定、上升、下降、稀疏、含失败步 5 组计划，与独立标量参照和
+Decimal 高精度参照对照（乘子相对误差 ≤ 1e-4、ε 差距 ≤ 1e-6），并核验
+不可达目标全部抛出失败、中位耗时与峰值内存预算。
 
 ## 训练语义
 
@@ -43,6 +74,7 @@ python3 -m dptrain epsilon --q 0.125 --sigma 0.1 --steps 8 --delta 1e-5
 | `merge` | 跨进程贡献汇合 | 步骤版本 |
 | `commit` | 动量与参数更新 | 模型版本 |
 | `account` | RDP 入账与报告 | 账本 |
+| `calibrate` | 从 (ε,δ) 目标反推最小噪声乘子 | 校准器 |
 | `state` | 检查点持久化 | 快照版本 |
 
 各模块只通过公开函数/不可变消息交接，CLI 与测试是调用方。真实 2 进程路径

@@ -2,12 +2,12 @@
 import argparse
 import json
 import sys
-
 import numpy as np
 
 from . import grads as grads_mod
 from . import noise as noise_mod
 from .account import Accountant
+from .calibrate import CalibrationError, calibrate_sigma
 from .data import Dataset, synthetic
 from .engine import Engine, EngineConfig, InjectedFailure
 from .process_engine import ProcessEngine, ProcConfig, ProcessError
@@ -140,6 +140,52 @@ def cmd_generate(args):
     return 0
 
 
+def _parse_rates(text: str):
+    """Parse a plan string: comma separated q or q:f (f=1 flags a failed step)."""
+    items = []
+    for token in text.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        if ":" in token:
+            q_text, flag_text = token.split(":", 1)
+            flag = flag_text.strip()
+            if flag not in ("0", "1"):
+                raise argparse.ArgumentTypeError(
+                    "failed flag must be 0 or 1, got %r" % flag_text
+                )
+            items.append((float(q_text), flag == "1"))
+        else:
+            items.append(float(token))
+    if not items:
+        raise argparse.ArgumentTypeError("at least one inclusion rate is required")
+    return items
+
+
+def cmd_calibrate(args):
+    try:
+        if args.rates_file:
+            with open(args.rates_file, "r", encoding="utf-8") as fh:
+                payload = json.load(fh)
+            rates = payload.get("rates") if isinstance(payload, dict) else payload
+            if rates is None:
+                raise ValueError("rates file must contain a list or an object with 'rates'")
+        else:
+            rates = _parse_rates(args.rates)
+        result = calibrate_sigma(
+            target_epsilon=args.epsilon,
+            delta=args.delta,
+            rates=rates,
+            sigma_max=args.sigma_max,
+        )
+    except (CalibrationError, ValueError, OSError, argparse.ArgumentTypeError) as exc:
+        # Explicit failure: no approximate multiplier is ever emitted.
+        print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+        return 2
+    print(json.dumps(result.as_dict(), sort_keys=True))
+    return 0
+
+
 def cmd_epsilon(args):
     acc = Accountant(delta=args.delta, sigma=args.sigma, q_default=args.q)
     acc.attempted = args.steps
@@ -205,6 +251,26 @@ def build_parser():
     e.add_argument("--steps", type=int, default=10)
     e.add_argument("--delta", type=float, default=1e-5)
     e.set_defaults(func=cmd_epsilon)
+
+    c = sub.add_parser(
+        "calibrate",
+        help="minimum noise multiplier meeting an (epsilon, delta) target",
+    )
+    c.add_argument("--epsilon", type=float, required=True, help="target epsilon")
+    c.add_argument("--delta", type=float, default=1e-5)
+    c.add_argument(
+        "--rates",
+        default="",
+        help="comma-separated per-step inclusion rates, q or q:1 to flag a "
+        "failed step, e.g. 0.1,0.2,0.2:1,0.05",
+    )
+    c.add_argument(
+        "--rates-file",
+        default="",
+        help="JSON file with a rate list or {\"rates\": [...]}; overrides --rates",
+    )
+    c.add_argument("--sigma-max", type=float, default=20.0)
+    c.set_defaults(func=cmd_calibrate)
     return p
 
 
